@@ -1,0 +1,26 @@
+[package]
+name = "flopy-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Fast, multicore readers and grid intersection for MODFLOW 6 files, checked against FloPy"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+
+[lib]
+name = "flopyrs"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+python = ["dep:pyo3", "dep:numpy"]
+
+[dependencies]
+fast-float2 = "0.2"
+memmap2 = "0.9"
+rayon = "1"
+robust = "1"
+numpy = { version = "0.27", optional = true }
+pyo3 = { version = "0.27", features = ["abi3-py310"], optional = true }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
