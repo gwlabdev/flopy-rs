@@ -101,6 +101,90 @@ def test_points_take_the_lowest_cell_that_holds_them():
         assert ours.locate(points).tolist() == [c if c < len(cells) else -1 for c in expected]
 
 
+def assert_same_line(ours, theirs, line):
+    cells, starts, ends = ours.intersect_line(line)
+    expected = theirs.intersect(line, geo_dataframe=False)
+    real = expected.lengths > 1e-6
+    total = np.bincount(cells, ends - starts, minlength=len(ours))
+    assert np.unique(cells).tolist() == sorted(expected.cellid[real].tolist())
+    np.testing.assert_allclose(total[expected.cellid[real]], expected.lengths[real], rtol=0, atol=1e-6)
+    # Each reach is where it says: its middle is in its cell.
+    if line.geom_type == "LineString":
+        middles = shapely.line_interpolate_point(line, (starts + ends) / 2)
+        assert shapely.distance(theirs.geoms[cells], middles).max(initial=0) < 1e-6
+        assert (starts[1:] >= ends[:-1] - 1e-9).all()
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_wandering_lines_on_irregular_cells(seed):
+    ours, theirs = both(*voronoi_grid(seed=seed))
+    rng = np.random.default_rng(seed)
+    river = shapely.LineString(np.c_[np.linspace(-50, 1050, 200), 500 + rng.normal(0, 25, 200).cumsum()] + ORIGIN)
+    long = shapely.LineString(rng.uniform(-100, 1100, (6, 2)) + ORIGIN)
+    assert_same_line(ours, theirs, river)
+    assert_same_line(ours, theirs, long)
+    assert_same_line(ours, theirs, shapely.MultiLineString([river, long.segmentize(3)]))
+
+
+@pytest.mark.parametrize("path", [
+    [(0, 5), (20, 5)],                    # along shared edges
+    [(3.5, 5), (7.25, 5), (7.25, 9.5)],   # part of an edge, then across
+    [(0, 0), (20, 20)],                   # through every corner on the diagonal
+    [(-5, 0), (25, 0)],                   # along the outer rim
+    [(4.2, 4.2), (4.8, 4.6)],             # inside one cell
+    [(-5, 20), (0, 25)],                  # misses
+    [(-1, 1), (1, -1)],                   # touches the corner only
+])
+def test_lines_along_edges_and_corners(path):
+    ours, theirs = both(*squares())
+    for way in (path, path[::-1]):
+        assert_same_line(ours, theirs, shapely.LineString(np.array(way) + ORIGIN))
+
+
+def test_a_line_around_irregular_cells_gives_each_edge_to_the_lowest_neighbour():
+    """Against the mesh itself: FloPy 3.12 has the same total but does not always pick the lowest cell."""
+    vertices, cells = voronoi_grid()
+    ours, _ = both(vertices, cells)
+    owner = {}
+    for i, c in enumerate(cells):
+        for edge in zip(c, c[1:] + c[:1]):
+            owner.setdefault(frozenset(edge), i)
+    for c in cells:
+        ring = c + c[:1]
+        length = np.hypot(*(vertices[ring[1:]] - vertices[ring[:-1]]).T)
+        expected = np.bincount([owner[frozenset(e)] for e in zip(ring, ring[1:])], length, len(cells))
+        at, starts, ends = ours.intersect_line(shapely.LineString(vertices[ring]))
+        np.testing.assert_allclose(np.bincount(at, ends - starts, len(cells)), expected, rtol=0, atol=1e-6)
+
+
+def test_a_line_gets_a_reach_per_visit():
+    ours, _ = both(*squares())
+    there_and_back = shapely.LineString(np.array([(0.5, 0.5), (1.5, 0.5), (1.5, 0.8), (0.5, 0.8)]) + ORIGIN)
+    cells, starts, ends = ours.intersect_line(there_and_back)
+    assert cells.tolist() == [0, 1, 0]
+    np.testing.assert_allclose([starts, ends], [[0, 0.5, 1.8], [0.5, 1.8, 2.3]], atol=1e-8)
+
+
+def test_lines_that_cannot_be_measured_are_refused():
+    ours, _ = both(*squares())
+    with pytest.raises(TypeError, match="Polygon"):
+        ours.intersect_line(shapely.box(0, 0, 1, 1))
+    with pytest.raises(ValueError, match="finite"):
+        ours.intersect_line(shapely.LineString([(0, 0), (np.inf, 1)]))
+    assert [len(a) for a in ours.intersect_line(shapely.LineString())] == [0, 0, 0]
+
+
+def test_a_rotated_structured_grid():
+    grid = flopy.discretization.StructuredGrid(
+        delr=np.linspace(5, 40, 30), delc=np.linspace(30, 8, 20), top=np.ones((20, 30)), botm=np.zeros((1, 20, 30)),
+        xoff=ORIGIN[0], yoff=ORIGIN[1], angrot=17.0,
+    )
+    ours, theirs = flopyrs.GridIndex.from_modelgrid(grid), flopy.utils.GridIntersect(grid)
+    c = shapely.centroid(shapely.union_all(theirs.geoms))
+    assert_same(ours, theirs, star(np.array([c.x, c.y]), 250, 40, 0))
+    assert_same_line(ours, theirs, shapely.LineString([(c.x - 400, c.y - 90), (c.x, c.y + 30), (c.x + 400, c.y - 60)]))
+
+
 def test_an_invalid_polygon_is_refused():
     ours, _ = both(*squares())
     with pytest.raises(ValueError, match="Self-intersection"):

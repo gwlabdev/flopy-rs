@@ -6,9 +6,17 @@ It is a companion to FloPy, not a replacement, and is not affiliated with the Fl
 
 **Status: 0.1, early.** The API can change.
 
-![A Koch snowflake over ten million warped cells](docs/snowflake.png)
+![A river, a lake and wells on a Voronoi grid of 957,694 cells](docs/voronoi_river.png)
 
-Ten million cells against a 49,152-vertex polygon: 0.5 s to index the mesh, 0.05 s to find the 4.2 million cells it covers and the area of each. Try it: [`examples/snowflake.py`](examples/snowflake.py).
+A Voronoi grid of 957,694 cells, refined along 24 km of rivers, a lake shore and five wells. Same cells as FloPy 3.12.0, and the same lengths and areas to 1e-11:
+
+| | FloPy | flopy-rs, all cores |
+|---|---:|---:|
+| Build the intersection index | 5.3 s | 0.05 s |
+| Rivers: 24,957 reaches | 0.80 s | 0.004 s |
+| Lake over 69,354 cells | 1.1 s | 0.005 s |
+
+Try it: [`examples/voronoi_river.py`](examples/voronoi_river.py).
 
 ## Speed
 
@@ -20,8 +28,6 @@ A synthetic DISV mesh of 900 x 900 squares (810,000 cells), on an Apple M5 Pro w
 | Circle over 230,028 cells | 2.0 s | 0.008 s | 0.003 s |
 | 400-point star over 300,386 cells | 7.5 s | 0.037 s | 0.006 s |
 | Locate 100,000 points (batched) | 0.16 s | 0.11 s | 0.009 s |
-
-On the snowflake example with a million cells (`--side 1000 --depth 4 --flopy`), indexing and intersecting take 0.055 s against FloPy's 11.6 s, with the same 404,486 cells.
 
 Run the table with `python benches/compare.py`, or on your own model with `python benches/compare.py model.disv`.
 
@@ -37,7 +43,9 @@ pip install flopy-rs --find-links https://github.com/gwlabdev/flopy-rs/releases/
 
 Python 3.10 or newer. To build from source instead, install [Rust](https://rustup.rs) and run `pip install git+https://github.com/gwlabdev/flopy-rs`.
 
-`intersect_polygon` takes [shapely](https://shapely.readthedocs.io) polygons; the rest only needs NumPy.
+`intersect_line` and structured grids are newer than 0.1.0: build from source to get them.
+
+`intersect_polygon` and `intersect_line` take [shapely](https://shapely.readthedocs.io) shapes; the rest only needs NumPy.
 
 ## Use
 
@@ -45,8 +53,9 @@ Python 3.10 or newer. To build from source instead, install [Rust](https://rustu
 import flopyrs
 import shapely
 
-grid = flopyrs.GridIndex.from_disv("model.disv")   # or .from_modelgrid(gwf.modelgrid) for DISV
+grid = flopyrs.GridIndex.from_disv("model.disv")   # or .from_modelgrid(gwf.modelgrid) for DIS and DISV
 cells, areas = grid.intersect_polygon(shapely.box(0, 0, 500, 500))
+cells, starts, ends = grid.intersect_line(shapely.LineString([(0, 0), (900, 400)]))  # reaches, in order along the line
 cells = grid.locate([(120.0, 80.0), (300.0, 40.0)])  # -1 off the grid
 
 heads = flopyrs.HeadFile("model.hds")
@@ -68,12 +77,13 @@ grb = flopyrs.read_grb("model.disv.grb")
 - **Areas** agree to about 1e-9 of a cell, not to the last bit: FloPy uses GEOS and this does not.
 - **Slivers.** A cell covered by less than 1e-9 of its area is left out. FloPy may keep it.
 - **Non-convex cells.** When clipping leaves an area plus a loose edge in two or more cells, FloPy 3.10.0 gives each the sum of all their areas. Here each cell gets its own. See `test_non_convex_cells_get_their_own_area`.
+- **Lines** come back as reaches in order along the line, one per visit to a cell, where FloPy gives one row per cell. Along an edge shared by two cells the lowest one takes the length; FloPy may pick the other.
 - **Files** must be MODFLOW 6 output in double precision. A truncated file is an error.
 - `from_disv` does not apply XORIGIN, YORIGIN or ANGROT. `from_modelgrid` uses FloPy's real-world coordinates.
 
 ## Not done yet
 
-Line intersection (SFR, rivers), DIS and DISU grids, list-based package input, and writing files.
+DISU grids, SFR package data from the reaches, list-based package input, and writing files.
 
 ## Develop
 
