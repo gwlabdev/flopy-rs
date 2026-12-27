@@ -26,7 +26,8 @@ fn split(data: &[u8], at: impl Fn(u8) -> bool) -> Vec<&[u8]> {
 }
 
 fn tokens(data: &[u8]) -> impl Iterator<Item = &[u8]> {
-    data.split(|b| b.is_ascii_whitespace() || *b == b',').filter(|t| !t.is_empty())
+    data.split(|b| b.is_ascii_whitespace() || *b == b',')
+        .filter(|t| !t.is_empty())
 }
 
 fn show(token: &[u8]) -> String {
@@ -38,7 +39,10 @@ fn real(token: &[u8]) -> Result<f64> {
     if let Ok(v) = fast_float2::parse(token) {
         return Ok(v);
     }
-    let fixed: Vec<u8> = token.iter().map(|b| if matches!(b, b'd' | b'D') { b'e' } else { *b }).collect();
+    let fixed: Vec<u8> = token
+        .iter()
+        .map(|b| if matches!(b, b'd' | b'D') { b'e' } else { *b })
+        .collect();
     match fast_float2::parse(&fixed) {
         Ok(v) => Ok(v),
         Err(_) => bad(format!("not a number: {:?}", show(token))),
@@ -62,16 +66,26 @@ fn data_of(line: &[u8]) -> &[u8] {
 
 fn parse_all<T: Send>(data: &[u8], one: impl Fn(&[u8]) -> Result<T> + Sync) -> Result<Vec<T>> {
     let commented = memchr_any(data);
-    let parts: Vec<Vec<T>> = split(data, |b| if commented { b == b'\n' } else { b.is_ascii_whitespace() })
-        .into_par_iter()
-        .map(|piece| {
-            if commented {
-                piece.split(|&b| b == b'\n').flat_map(|line| tokens(data_of(line))).map(&one).collect()
-            } else {
-                tokens(piece).map(&one).collect()
-            }
-        })
-        .collect::<Result<_>>()?;
+    let parts: Vec<Vec<T>> = split(data, |b| {
+        if commented {
+            b == b'\n'
+        } else {
+            b.is_ascii_whitespace()
+        }
+    })
+    .into_par_iter()
+    .map(|piece| {
+        if commented {
+            piece
+                .split(|&b| b == b'\n')
+                .flat_map(|line| tokens(data_of(line)))
+                .map(&one)
+                .collect()
+        } else {
+            tokens(piece).map(&one).collect()
+        }
+    })
+    .collect::<Result<_>>()?;
     let mut out = Vec::with_capacity(parts.iter().map(Vec::len).sum());
     for part in parts {
         out.extend(part);
@@ -80,7 +94,8 @@ fn parse_all<T: Send>(data: &[u8], one: impl Fn(&[u8]) -> Result<T> + Sync) -> R
 }
 
 fn memchr_any(data: &[u8]) -> bool {
-    data.par_chunks(CHUNK).any(|c| c.iter().any(|b| matches!(b, b'#' | b'!' | b'/')))
+    data.par_chunks(CHUNK)
+        .any(|c| c.iter().any(|b| matches!(b, b'#' | b'!' | b'/')))
 }
 
 /// Every number of an `OPEN/CLOSE` text array, in file order.
@@ -112,7 +127,9 @@ fn block<'a>(data: &'a [u8], name: &str) -> Result<&'a [u8]> {
         if matches!(text.first(), Some(b'b' | b'B' | b'e' | b'E')) {
             let mut words = tokens(data_of(text));
             let (word, block_name) = (words.next().unwrap_or(b""), words.next().unwrap_or(b""));
-            if word.eq_ignore_ascii_case(b"begin") && block_name.eq_ignore_ascii_case(name.as_bytes()) {
+            if word.eq_ignore_ascii_case(b"begin")
+                && block_name.eq_ignore_ascii_case(name.as_bytes())
+            {
                 start = Some(at + line.len());
             } else if word.eq_ignore_ascii_case(b"end") {
                 if let Some(start) = start {
@@ -130,7 +147,12 @@ fn rows<T: Send>(block: &[u8], one: impl Fn(&[u8]) -> Result<T> + Sync) -> Resul
     let parts: Vec<Vec<T>> = split(block, |b| b == b'\n')
         .into_par_iter()
         .map(|piece| {
-            piece.split(|&b| b == b'\n').map(data_of).filter(|l| !l.is_empty()).map(&one).collect()
+            piece
+                .split(|&b| b == b'\n')
+                .map(data_of)
+                .filter(|l| !l.is_empty())
+                .map(&one)
+                .collect()
         })
         .collect::<Result<_>>()?;
     Ok(parts.into_iter().flatten().collect())
@@ -141,7 +163,10 @@ fn by_number<T>(rows: Vec<(i64, T)>, what: &str) -> Result<Vec<T>> {
     let n = rows.len();
     let mut out: Vec<Option<T>> = std::iter::repeat_with(|| None).take(n).collect();
     for (number, row) in rows {
-        match usize::try_from(number - 1).ok().and_then(|i| out.get_mut(i)) {
+        match usize::try_from(number - 1)
+            .ok()
+            .and_then(|i| out.get_mut(i))
+        {
             Some(slot @ None) => *slot = Some(row),
             _ => return bad(format!("{what} {number} is repeated or outside 1..={n}")),
         }
@@ -169,16 +194,29 @@ pub fn read_disv(path: &Path) -> Result<PlanGrid> {
         let ring = t
             .map(|v| match integer(v)? {
                 v if (1..=nvert).contains(&v) => Ok(v as usize - 1),
-                v => bad(format!("cell {} uses vertex {v}, outside 1..={nvert}", show(id))),
+                v => bad(format!(
+                    "cell {} uses vertex {v}, outside 1..={nvert}",
+                    show(id)
+                )),
             })
             .collect::<Result<Vec<_>>>()?;
         if ring.len() as i64 != integer(n)? {
-            return bad(format!("cell {} declares {} vertices and lists {}", show(id), show(n), ring.len()));
+            return bad(format!(
+                "cell {} declares {} vertices and lists {}",
+                show(id),
+                show(n),
+                ring.len()
+            ));
         }
         Ok((integer(id)?, ([real(x)?, real(y)?], ring)))
     })?;
     let cells = by_number(cells, "cell")?;
-    let mut grid = PlanGrid { vertices, centers: Vec::with_capacity(cells.len()), offsets: vec![0], iverts: Vec::new() };
+    let mut grid = PlanGrid {
+        vertices,
+        centers: Vec::with_capacity(cells.len()),
+        offsets: vec![0],
+        iverts: Vec::new(),
+    };
     for (center, ring) in cells {
         grid.centers.push(center);
         grid.iverts.extend(ring);

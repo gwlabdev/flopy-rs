@@ -2,8 +2,10 @@
 
 use crate::binary::{self, BudgetLayout, GrbValue};
 use crate::error::Error;
-use crate::text;
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
+use crate::{grid, text};
+use numpy::{
+    IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
+};
 use pyo3::exceptions::{PyIndexError, PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
@@ -27,7 +29,11 @@ fn pairs(py: Python<'_>, rows: Vec<[f64; 2]>) -> PyResult<Bound<'_, PyArray2<f64
 }
 
 fn ints(py: Python<'_>, values: Vec<usize>) -> Bound<'_, PyArray1<i64>> {
-    values.into_iter().map(|v| v as i64).collect::<Vec<_>>().into_pyarray(py)
+    values
+        .into_iter()
+        .map(|v| v as i64)
+        .collect::<Vec<_>>()
+        .into_pyarray(py)
 }
 
 /// Every number of a free-format text array, as float64.
@@ -48,9 +54,19 @@ fn read_integers(py: Python<'_>, path: PathBuf) -> PyResult<Bound<'_, PyArray1<i
 fn read_disv(
     py: Python<'_>,
     path: PathBuf,
-) -> PyResult<(Bound<'_, PyArray2<f64>>, Bound<'_, PyArray2<f64>>, Bound<'_, PyArray1<i64>>, Bound<'_, PyArray1<i64>>)> {
+) -> PyResult<(
+    Bound<'_, PyArray2<f64>>,
+    Bound<'_, PyArray2<f64>>,
+    Bound<'_, PyArray1<i64>>,
+    Bound<'_, PyArray1<i64>>,
+)> {
     let grid = py.detach(|| text::read_disv(&path))?;
-    Ok((pairs(py, grid.vertices)?, pairs(py, grid.centers)?, ints(py, grid.offsets), ints(py, grid.iverts)))
+    Ok((
+        pairs(py, grid.vertices)?,
+        pairs(py, grid.centers)?,
+        ints(py, grid.offsets),
+        ints(py, grid.iverts),
+    ))
 }
 
 /// `{name: value}` of a binary grid file, plus `GRID`: its type.
@@ -73,7 +89,10 @@ fn read_grb(py: Python<'_>, path: PathBuf) -> PyResult<Bound<'_, PyDict>> {
 
 fn step_index(i: isize, n: usize) -> PyResult<usize> {
     let at = if i < 0 { i + n as isize } else { i };
-    usize::try_from(at).ok().filter(|&at| at < n).ok_or_else(|| PyIndexError::new_err(format!("{i} is outside 0..{n}")))
+    usize::try_from(at)
+        .ok()
+        .filter(|&at| at < n)
+        .ok_or_else(|| PyIndexError::new_err(format!("{i} is outside 0..{n}")))
 }
 
 /// Heads or concentrations, memory mapped.
@@ -94,13 +113,23 @@ impl HeadFile {
     /// Simulation time of each saved step.
     #[getter]
     fn times<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
-        self.0.steps.iter().map(|s| s.2).collect::<Vec<_>>().into_pyarray(py)
+        self.0
+            .steps
+            .iter()
+            .map(|s| s.2)
+            .collect::<Vec<_>>()
+            .into_pyarray(py)
     }
     /// 0-based `(kstp, kper)` rows, as FloPy counts them.
     #[getter]
     fn kstpkper<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<i64>>> {
         let n = self.0.steps.len();
-        let flat: Vec<i64> = self.0.steps.iter().flat_map(|s| [s.0 as i64 - 1, s.1 as i64 - 1]).collect();
+        let flat: Vec<i64> = self
+            .0
+            .steps
+            .iter()
+            .flat_map(|s| [s.0 as i64 - 1, s.1 as i64 - 1])
+            .collect();
         flat.into_pyarray(py).reshape([n, 2])
     }
     /// The `(nlay, nrow, ncol)` array of saved step `index`.
@@ -120,9 +149,15 @@ impl HeadFile {
         out.into_pyarray(py).reshape([n, k, i, j])
     }
     /// Values at 0-based `nodes`, counted over all layers: `(nstep, len(nodes))`.
-    fn series<'py>(&self, py: Python<'py>, nodes: Vec<usize>) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    fn series<'py>(
+        &self,
+        py: Python<'py>,
+        nodes: Vec<usize>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         match py.detach(|| self.0.series(&nodes)) {
-            Some(values) => values.into_pyarray(py).reshape([self.0.steps.len(), nodes.len()]),
+            Some(values) => values
+                .into_pyarray(py)
+                .reshape([self.0.steps.len(), nodes.len()]),
             None => Err(PyIndexError::new_err("a node is outside the grid")),
         }
     }
@@ -166,7 +201,81 @@ impl BudgetFile {
                 np.call_method1("dtype", (fields,))?
             }
         };
-        np.call_method1("frombuffer", (PyBytes::new(py, self.0.bytes(record)), dtype))
+        np.call_method1(
+            "frombuffer",
+            (PyBytes::new(py, self.0.bytes(record)), dtype),
+        )
+    }
+}
+
+/// Index over a plan-view grid's cells.
+#[pyclass(frozen, subclass)]
+struct GridIndex(grid::GridIndex);
+
+fn points(array: &PyReadonlyArray2<'_, f64>) -> PyResult<Vec<[f64; 2]>> {
+    let view = array.as_array();
+    if view.ncols() != 2 {
+        return Err(PyValueError::new_err("expected (n, 2) coordinates"));
+    }
+    Ok(view.rows().into_iter().map(|r| [r[0], r[1]]).collect())
+}
+
+fn sizes(array: &PyReadonlyArray1<'_, i64>) -> PyResult<Vec<usize>> {
+    let one = |&v: &i64| {
+        usize::try_from(v).map_err(|_| PyValueError::new_err(format!("negative index {v}")))
+    };
+    array.as_array().iter().map(one).collect()
+}
+
+#[pymethods]
+impl GridIndex {
+    #[new]
+    fn new(
+        py: Python<'_>,
+        vertices: PyReadonlyArray2<'_, f64>,
+        offsets: PyReadonlyArray1<'_, i64>,
+        iverts: PyReadonlyArray1<'_, i64>,
+    ) -> PyResult<Self> {
+        let (v, o, i) = (points(&vertices)?, sizes(&offsets)?, sizes(&iverts)?);
+        Ok(GridIndex(py.detach(|| grid::GridIndex::new(&v, &o, &i))?))
+    }
+    fn __len__(&self) -> usize {
+        self.0.len()
+    }
+    /// Parts, each an exterior ring followed by its holes -> `(cells, areas)`.
+    #[allow(clippy::type_complexity)]
+    fn _intersect_rings<'py>(
+        &self,
+        py: Python<'py>,
+        parts: Vec<Vec<PyReadonlyArray2<'py, f64>>>,
+    ) -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<f64>>)> {
+        let parts = parts
+            .iter()
+            .map(|p| p.iter().map(points).collect())
+            .collect::<PyResult<Vec<Vec<_>>>>()?;
+        let (cells, areas): (Vec<i64>, Vec<f64>) = py.detach(|| {
+            self.0
+                .intersect_polygon(&parts)
+                .into_iter()
+                .map(|(i, a)| (i as i64, a))
+                .unzip()
+        });
+        Ok((cells.into_pyarray(py), areas.into_pyarray(py)))
+    }
+    fn _locate<'py>(
+        &self,
+        py: Python<'py>,
+        xy: PyReadonlyArray2<'py, f64>,
+    ) -> PyResult<Bound<'py, PyArray1<i64>>> {
+        let xy = points(&xy)?;
+        let cells = py.detach(|| {
+            self.0
+                .locate(&xy)
+                .into_iter()
+                .map(|c| c.map_or(-1, |c| c as i64))
+                .collect::<Vec<_>>()
+        });
+        Ok(cells.into_pyarray(py))
     }
 }
 
@@ -176,6 +285,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_integers, m)?)?;
     m.add_function(wrap_pyfunction!(read_disv, m)?)?;
     m.add_function(wrap_pyfunction!(read_grb, m)?)?;
+    m.add_class::<GridIndex>()?;
     m.add_class::<HeadFile>()?;
     m.add_class::<BudgetFile>()?;
     Ok(())

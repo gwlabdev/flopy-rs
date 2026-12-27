@@ -16,12 +16,20 @@ struct Cursor<'a> {
 
 impl<'a> Cursor<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        match self.at.checked_add(n).and_then(|end| self.data.get(self.at..end)) {
+        match self
+            .at
+            .checked_add(n)
+            .and_then(|end| self.data.get(self.at..end))
+        {
             Some(bytes) => {
                 self.at += n;
                 Ok(bytes)
             }
-            None => bad(format!("truncated file: {n} bytes wanted at offset {}, {} in the file", self.at, self.data.len())),
+            None => bad(format!(
+                "truncated file: {n} bytes wanted at offset {}, {} in the file",
+                self.at,
+                self.data.len()
+            )),
         }
     }
     fn i4(&mut self) -> Result<i32> {
@@ -34,7 +42,9 @@ impl<'a> Cursor<'a> {
         let at = self.at;
         let bytes = self.take(16)?;
         if !bytes.iter().all(|b| (32..127).contains(b)) {
-            return bad(format!("no text label at offset {at}: not a double-precision MODFLOW 6 file"));
+            return bad(format!(
+                "no text label at offset {at}: not a double-precision MODFLOW 6 file"
+            ));
         }
         Ok(String::from_utf8_lossy(bytes).trim().to_string())
     }
@@ -54,7 +64,9 @@ fn product(sizes: &[usize]) -> Result<usize> {
 }
 
 fn doubles(bytes: &[u8]) -> impl Iterator<Item = f64> + '_ {
-    bytes.chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+    bytes
+        .chunks_exact(8)
+        .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
 }
 
 /// One variable of a `.grb` file, in file order.
@@ -82,22 +94,38 @@ pub fn read_grb(path: &Path) -> Result<(String, Vec<GrbVariable>)> {
         let mut words = line.split_whitespace();
         match (words.next(), words.next()) {
             (Some(k), Some(v)) if k == key => Ok(v.to_string()),
-            _ => bad(format!("not a binary grid file: {key} expected, got {:?}", line.trim())),
+            _ => bad(format!(
+                "not a binary grid file: {key} expected, got {:?}",
+                line.trim()
+            )),
         }
     };
-    let count = |v: String| v.parse::<usize>().or_else(|_| bad(format!("not a count: {v:?}")));
+    let count = |v: String| {
+        v.parse::<usize>()
+            .or_else(|_| bad(format!("not a count: {v:?}")))
+    };
     let grid = header("GRID")?;
     header("VERSION")?;
     let (ntxt, lentxt) = (count(header("NTXT")?)?, count(header("LENTXT")?)?);
     let mut declared = Vec::new();
     for _ in 0..ntxt {
         let line = String::from_utf8_lossy(c.take(lentxt)?).into_owned();
-        let words: Vec<&str> = line.split('#').next().unwrap_or("").split_whitespace().collect();
-        let (Some(name), Some(kind), Some(ndim)) = (words.first(), words.get(1), words.get(3)) else {
+        let words: Vec<&str> = line
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect();
+        let (Some(name), Some(kind), Some(ndim)) = (words.first(), words.get(1), words.get(3))
+        else {
             return bad(format!("bad variable definition {:?}", line.trim()));
         };
         let ndim = count(ndim.to_string())?;
-        let dims = words[4..].iter().take(ndim).map(|w| count(w.to_string())).collect::<Result<Vec<_>>>()?;
+        let dims = words[4..]
+            .iter()
+            .take(ndim)
+            .map(|w| count(w.to_string()))
+            .collect::<Result<Vec<_>>>()?;
         if dims.len() != ndim {
             return bad(format!("bad variable definition {:?}", line.trim()));
         }
@@ -109,7 +137,11 @@ pub fn read_grb(path: &Path) -> Result<(String, Vec<GrbVariable>)> {
         let value = match kind.as_str() {
             "INTEGER" => {
                 let raw = c.take(product(&[n, 4])?)?;
-                GrbValue::Integers(raw.chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().unwrap())).collect())
+                GrbValue::Integers(
+                    raw.chunks_exact(4)
+                        .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+                        .collect(),
+                )
             }
             "DOUBLE" => GrbValue::Doubles(doubles(c.take(product(&[n, 8])?)?).collect()),
             "CHARACTER" => GrbValue::Text(String::from_utf8_lossy(c.take(n)?).trim().to_string()),
@@ -165,8 +197,12 @@ impl HeadFile {
             return bad("truncated file: the last saved time is missing layers");
         }
         let (nrow, ncol) = plan.unwrap_or((0, 0));
-        drop(c);
-        Ok(HeadFile { data, steps, shape: (nlay, nrow, ncol), offsets })
+        Ok(HeadFile {
+            data,
+            steps,
+            shape: (nlay, nrow, ncol),
+            offsets,
+        })
     }
 
     fn cells_per_layer(&self) -> usize {
@@ -179,11 +215,13 @@ impl HeadFile {
         if ncpl == 0 {
             return;
         }
-        out.par_chunks_mut(ncpl).zip(&self.offsets[first * self.shape.0..]).for_each(|(layer, &at)| {
-            for (o, v) in layer.iter_mut().zip(doubles(&self.data[at..at + ncpl * 8])) {
-                *o = v;
-            }
-        });
+        out.par_chunks_mut(ncpl)
+            .zip(&self.offsets[first * self.shape.0..])
+            .for_each(|(layer, &at)| {
+                for (o, v) in layer.iter_mut().zip(doubles(&self.data[at..at + ncpl * 8])) {
+                    *o = v;
+                }
+            });
     }
 
     /// Values at 0-based `nodes` (over all layers): one row per saved time.
@@ -198,7 +236,12 @@ impl HeadFile {
                 f64::from_le_bytes(self.data[at..at + 8].try_into().unwrap())
             })
         };
-        Some((0..self.steps.len()).into_par_iter().flat_map_iter(row).collect())
+        Some(
+            (0..self.steps.len())
+                .into_par_iter()
+                .flat_map_iter(row)
+                .collect(),
+        )
     }
 }
 
@@ -253,7 +296,14 @@ impl BudgetFile {
             c.take(16)?; // delt, pertim
             let totim = c.f8()?;
             let mut record = BudgetRecord {
-                kstp, kper, totim, text, package: String::new(), layout: BudgetLayout::Dense, len: 0, at: 0,
+                kstp,
+                kper,
+                totim,
+                text,
+                package: String::new(),
+                layout: BudgetLayout::Dense,
+                len: 0,
+                at: 0,
             };
             match method {
                 1 => record.len = product(&[n1, n2, n3])?,
@@ -261,14 +311,24 @@ impl BudgetFile {
                     c.take(48)?; // this model, this package's model, the other model
                     record.package = c.label()?;
                     let naux = match c.size()? {
-                        0 => return bad(format!("{}: a list record with no flow column", record.text)),
+                        0 => {
+                            return bad(format!(
+                                "{}: a list record with no flow column",
+                                record.text
+                            ))
+                        }
                         n => n - 1,
                     };
                     let aux = (0..naux).map(|_| c.label()).collect::<Result<_>>()?;
                     record.layout = BudgetLayout::List(aux);
                     record.len = c.size()?;
                 }
-                other => return bad(format!("{}: budget method {other} is not one MODFLOW 6 writes", record.text)),
+                other => {
+                    return bad(format!(
+                        "{}: budget method {other} is not one MODFLOW 6 writes",
+                        record.text
+                    ))
+                }
             }
             record.at = c.at;
             c.take(product(&[record.len, record.stride()])?)?;

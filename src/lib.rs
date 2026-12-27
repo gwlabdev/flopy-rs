@@ -4,6 +4,7 @@
 
 pub mod binary;
 pub mod error;
+pub mod grid;
 pub mod text;
 
 #[cfg(feature = "python")]
