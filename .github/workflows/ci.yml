@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: rustup update stable && rustup default stable
+      - run: rustup toolchain install 1.96.0 --component clippy
       - run: cargo clippy --all-targets --features python -- -D warnings
       - run: pip install ".[test]"
       - run: pytest

@@ -1,0 +1,4 @@
+# The stable release after this one crashes on Windows compiling the `numpy` crate.
+[toolchain]
+channel = "1.96.0"
+components = ["clippy", "rustfmt"]
