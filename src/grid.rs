@@ -1,6 +1,6 @@
-//! Which cells of a plan-view grid a polygon covers, and by how much.
+//! Which cells of a plan-view grid a polygon covers or a line crosses, and by how much.
 //!
-//! The polygon is clipped down a tree of cells: a branch whose box ends up
+//! A polygon is clipped down a tree of cells: a branch whose box ends up
 //! wholly covered takes its cells whole, one left empty is dropped, and only
 //! the cells on the polygon's rim are clipped one by one.
 
@@ -10,7 +10,7 @@ use robust::{orient2d, Coord};
 
 type P = [f64; 2];
 
-/// A covered share of a cell smaller than this is rounding, not overlap.
+/// A covered share of a cell, or a length relative to its size, smaller than this is rounding.
 const SLIVER: f64 = 1e-9;
 /// Cells per leaf, and the subtree size below which work stays on one thread.
 const LEAF: usize = 8;
@@ -44,6 +44,24 @@ impl Bounds {
     }
     fn area(&self) -> f64 {
         (self.max[0] - self.min[0]) * (self.max[1] - self.min[1])
+    }
+    /// Width plus height.
+    fn size(&self) -> f64 {
+        self.max[0] - self.min[0] + self.max[1] - self.min[1]
+    }
+    /// Whether segment `pq` may touch the box: never a false no.
+    fn may_touch(&self, p: P, q: P) -> bool {
+        if (0..2).any(|k| p[k].max(q[k]) < self.min[k] || p[k].min(q[k]) > self.max[k]) {
+            return false;
+        }
+        let d = [q[0] - p[0], q[1] - p[1]];
+        let half = [0, 1].map(|k| (self.max[k] - self.min[k]) / 2.0);
+        let away = [0, 1].map(|k| self.min[k] + half[k] - p[k]);
+        let reach = d[0].abs() * half[1] + d[1].abs() * half[0];
+        let slack = 1e-12
+            * (d[0].abs() + d[1].abs())
+            * (p[0].abs() + p[1].abs() + away[0].abs() + away[1].abs() + half[0] + half[1]);
+        (d[0] * away[1] - d[1] * away[0]).abs() <= reach + slack
     }
 }
 
@@ -171,6 +189,14 @@ impl Cover {
             Cover::None
         }
     }
+}
+
+/// The stretch of a line inside one cell, as distances along the line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reach {
+    pub cell: usize,
+    pub start: f64,
+    pub end: f64,
 }
 
 /// A plan-view grid ready to be intersected.
@@ -336,36 +362,165 @@ impl GridIndex {
         (covered > SLIVER * whole).then_some((i, covered.min(whole)))
     }
 
-    /// The lowest cell holding each point, edges included; `None` off the grid.
-    pub fn locate(&self, points: &[P]) -> Vec<Option<usize>> {
-        points
-            .par_iter()
-            .map(|&p| {
-                let (local, mut best) = (self.local(p), None);
-                let mut stack = vec![&self.root];
-                while let Some(node) = stack.pop() {
-                    if !node.bounds().holds(local) {
-                        continue;
-                    }
-                    match node {
-                        Node::Branch(_, _, children) => stack.extend([&children.0, &children.1]),
-                        Node::Leaf(_, ids) => {
-                            for &i in ids {
-                                let i = i as usize;
-                                if best.is_none_or(|b| i < b)
-                                    && self.boxes[i].holds(local)
-                                    && holds(self.ring(i), p)
-                                {
-                                    best = Some(i);
-                                }
-                            }
+    /// The reaches of a line, in order along it; distances run on from one part to the next.
+    ///
+    /// A line that comes back to a cell gets a reach per visit. Along an edge
+    /// between two cells, the lowest one takes it.
+    pub fn intersect_line(&self, parts: &[Vec<P>]) -> Vec<Reach> {
+        let mut out = Vec::new();
+        let mut from = 0.0;
+        for part in parts {
+            let segments: Vec<(P, P, f64, f64)> = part
+                .windows(2)
+                .map(|w| {
+                    let start = from;
+                    from += (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+                    (w[0], w[1], start, from)
+                })
+                .collect();
+            let pieces: Vec<Vec<Reach>> = segments
+                .par_iter()
+                .map(|&(p, q, start, end)| self.cross(p, q, start, end))
+                .collect();
+            let first = out.len();
+            for r in join(pieces.into_iter().flatten(), |_| 0.0) {
+                if r.end - r.start > SLIVER * self.boxes[r.cell].size() {
+                    out.push(r);
+                }
+            }
+            // Dropping a sliver can leave two reaches of one cell side by side.
+            let kept = out.split_off(first);
+            out.extend(join(kept.into_iter(), |cell| {
+                4.0 * SLIVER * self.boxes[cell].size()
+            }));
+        }
+        out
+    }
+
+    /// Reaches of one segment, cut at every cell edge it meets.
+    fn cross(&self, p: P, q: P, start: f64, end: f64) -> Vec<Reach> {
+        if p == q {
+            return Vec::new();
+        }
+        let mut cuts = vec![0.0, 1.0];
+        // Stretches that run along a cell's edge: no midpoint test can be trusted there.
+        let mut along: Vec<(f64, f64, usize)> = Vec::new();
+        let (lp, lq) = (self.local(p), self.local(q));
+        let axis = usize::from((q[1] - p[1]).abs() > (q[0] - p[0]).abs());
+        let mut stack = vec![&self.root];
+        while let Some(node) = stack.pop() {
+            if !node.bounds().may_touch(lp, lq) {
+                continue;
+            }
+            let ids = match node {
+                Node::Branch(_, _, children) => {
+                    stack.extend([&children.0, &children.1]);
+                    continue;
+                }
+                Node::Leaf(_, ids) => ids,
+            };
+            for &i in ids {
+                let i = i as usize;
+                if !self.boxes[i].may_touch(lp, lq) {
+                    continue;
+                }
+                let ring = self.ring(i);
+                for (k, &a) in ring.iter().enumerate() {
+                    let b = ring[(k + 1) % ring.len()];
+                    // Same order from both sides, so neighbours cut at the same place.
+                    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+                    let (sa, sb) = (turn(p, q, a), turn(p, q, b));
+                    if sa == 0.0 && sb == 0.0 {
+                        let at = |v: P| ((v[axis] - p[axis]) / (q[axis] - p[axis])).clamp(0.0, 1.0);
+                        let (s, e) = (at(a).min(at(b)), at(a).max(at(b)));
+                        if s < e {
+                            cuts.extend([s, e]);
+                            along.push((s, e, i));
+                        }
+                    } else if (sa <= 0.0 || sb <= 0.0) && (sa >= 0.0 || sb >= 0.0) {
+                        let (dp, dq) = (turn(a, b, p), turn(a, b, q));
+                        if (dp <= 0.0 && dq >= 0.0) || (dp >= 0.0 && dq <= 0.0) {
+                            cuts.push(dp / (dp - dq));
                         }
                     }
                 }
-                best
+            }
+        }
+        cuts.sort_unstable_by(f64::total_cmp);
+        cuts.dedup();
+        along.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut next, mut open) = (0, Vec::new());
+        let distance = |t: f64| {
+            if t == 1.0 {
+                end
+            } else {
+                start + t * (end - start)
+            }
+        };
+        cuts.windows(2)
+            .filter_map(|w| {
+                let middle = (w[0] + w[1]) / 2.0;
+                while next < along.len() && along[next].0 < middle {
+                    open.push(along[next]);
+                    next += 1;
+                }
+                open.retain(|s| s.1 > middle);
+                let cell =
+                    open.iter().map(|s| s.2).min().or_else(|| {
+                        self.locate_one([0, 1].map(|k| p[k] + middle * (q[k] - p[k])))
+                    })?;
+                Some(Reach {
+                    cell,
+                    start: distance(w[0]),
+                    end: distance(w[1]),
+                })
             })
             .collect()
     }
+
+    /// The lowest cell holding each point, edges included; `None` off the grid.
+    pub fn locate(&self, points: &[P]) -> Vec<Option<usize>> {
+        points.par_iter().map(|&p| self.locate_one(p)).collect()
+    }
+
+    fn locate_one(&self, p: P) -> Option<usize> {
+        let (local, mut best) = (self.local(p), None);
+        let mut stack = vec![&self.root];
+        while let Some(node) = stack.pop() {
+            if !node.bounds().holds(local) {
+                continue;
+            }
+            match node {
+                Node::Branch(_, _, children) => stack.extend([&children.0, &children.1]),
+                Node::Leaf(_, ids) => {
+                    for &i in ids {
+                        let i = i as usize;
+                        if best.is_none_or(|b| i < b)
+                            && self.boxes[i].holds(local)
+                            && holds(self.ring(i), p)
+                        {
+                            best = Some(i);
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+}
+
+/// Joins consecutive reaches of the same cell no further apart than `gap(cell)`.
+fn join(reaches: impl Iterator<Item = Reach>, gap: impl Fn(usize) -> f64) -> Vec<Reach> {
+    let mut out: Vec<Reach> = Vec::new();
+    for r in reaches {
+        match out.last_mut() {
+            Some(last) if last.cell == r.cell && r.start - last.end <= gap(r.cell) => {
+                last.end = r.end
+            }
+            _ => out.push(r),
+        }
+    }
+    out
 }
 
 /// Signed area of the polygon inside a triangle; negative when the triangle runs clockwise.
@@ -390,13 +545,18 @@ fn clipped_by_triangle(rings: &[Vec<P>], mut t: [P; 3]) -> f64 {
     area(&rings) * turn.signum()
 }
 
+/// Positive when `c` is left of `ab`, zero only when exactly on its line.
+fn turn(a: P, b: P, c: P) -> f64 {
+    let [a, b, c] = [a, b, c].map(|q| Coord { x: q[0], y: q[1] });
+    orient2d(a, b, c)
+}
+
 /// Exact point-in-ring, the ring itself included.
 fn holds(ring: &[P], p: P) -> bool {
-    let c = |q: P| Coord { x: q[0], y: q[1] };
     let mut inside = false;
     for i in 0..ring.len() {
         let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-        let turn = orient2d(c(a), c(b), c(p));
+        let turn = turn(a, b, p);
         if turn == 0.0 && Bounds::of(&[a, b]).holds(p) {
             return true;
         }

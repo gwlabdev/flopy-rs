@@ -262,6 +262,28 @@ impl GridIndex {
         });
         Ok((cells.into_pyarray(py), areas.into_pyarray(py)))
     }
+    #[allow(clippy::type_complexity)]
+    fn _intersect_lines<'py>(
+        &self,
+        py: Python<'py>,
+        parts: Vec<PyReadonlyArray2<'py, f64>>,
+    ) -> PyResult<(
+        Bound<'py, PyArray1<i64>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+    )> {
+        let parts = parts.iter().map(points).collect::<PyResult<Vec<_>>>()?;
+        let reaches = py.detach(|| self.0.intersect_line(&parts));
+        let column = |of: fn(&grid::Reach) -> f64| {
+            let values: Vec<f64> = reaches.iter().map(of).collect();
+            values.into_pyarray(py)
+        };
+        Ok((
+            ints(py, reaches.iter().map(|r| r.cell).collect()),
+            column(|r| r.start),
+            column(|r| r.end),
+        ))
+    }
     fn _locate<'py>(
         &self,
         py: Python<'py>,
