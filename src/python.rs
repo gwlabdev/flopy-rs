@@ -1,10 +1,12 @@
 //! The `flopyrs` Python module.
 
+use crate::binary::{self, BudgetLayout, GrbValue};
 use crate::error::Error;
 use crate::text;
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods};
-use pyo3::exceptions::{PyOSError, PyValueError};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
+use pyo3::exceptions::{PyIndexError, PyOSError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PyList};
 use std::path::PathBuf;
 
 impl From<Error> for PyErr {
@@ -51,10 +53,130 @@ fn read_disv(
     Ok((pairs(py, grid.vertices)?, pairs(py, grid.centers)?, ints(py, grid.offsets), ints(py, grid.iverts)))
 }
 
+/// `{name: value}` of a binary grid file, plus `GRID`: its type.
+#[pyfunction]
+fn read_grb(py: Python<'_>, path: PathBuf) -> PyResult<Bound<'_, PyDict>> {
+    let (grid, variables) = py.detach(|| binary::read_grb(&path))?;
+    let out = PyDict::new(py);
+    out.set_item("GRID", grid)?;
+    for v in variables {
+        match (v.value, v.dims.is_empty()) {
+            (GrbValue::Text(text), _) => out.set_item(v.name, text)?,
+            (GrbValue::Integers(a), true) => out.set_item(v.name, a[0])?,
+            (GrbValue::Doubles(a), true) => out.set_item(v.name, a[0])?,
+            (GrbValue::Integers(a), false) => out.set_item(v.name, a.into_pyarray(py))?,
+            (GrbValue::Doubles(a), false) => out.set_item(v.name, a.into_pyarray(py))?,
+        }
+    }
+    Ok(out)
+}
+
+fn step_index(i: isize, n: usize) -> PyResult<usize> {
+    let at = if i < 0 { i + n as isize } else { i };
+    usize::try_from(at).ok().filter(|&at| at < n).ok_or_else(|| PyIndexError::new_err(format!("{i} is outside 0..{n}")))
+}
+
+/// Heads or concentrations, memory mapped.
+#[pyclass(frozen)]
+struct HeadFile(binary::HeadFile);
+
+#[pymethods]
+impl HeadFile {
+    #[new]
+    fn new(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
+        Ok(HeadFile(py.detach(|| binary::HeadFile::open(&path))?))
+    }
+    /// `(nlay, nrow, ncol)`; DISV has `nrow == 1`.
+    #[getter]
+    fn shape(&self) -> (usize, usize, usize) {
+        self.0.shape
+    }
+    /// Simulation time of each saved step.
+    #[getter]
+    fn times<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.0.steps.iter().map(|s| s.2).collect::<Vec<_>>().into_pyarray(py)
+    }
+    /// 0-based `(kstp, kper)` rows, as FloPy counts them.
+    #[getter]
+    fn kstpkper<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<i64>>> {
+        let n = self.0.steps.len();
+        let flat: Vec<i64> = self.0.steps.iter().flat_map(|s| [s.0 as i64 - 1, s.1 as i64 - 1]).collect();
+        flat.into_pyarray(py).reshape([n, 2])
+    }
+    /// The `(nlay, nrow, ncol)` array of saved step `index`.
+    fn get<'py>(&self, py: Python<'py>, index: isize) -> PyResult<Bound<'py, PyArray3<f64>>> {
+        let step = step_index(index, self.0.steps.len())?;
+        let (k, i, j) = self.0.shape;
+        let mut out = vec![0.0; k * i * j];
+        py.detach(|| self.0.read(step, &mut out));
+        out.into_pyarray(py).reshape([k, i, j])
+    }
+    /// Every saved step: `(nstep, nlay, nrow, ncol)`.
+    fn get_all<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, numpy::PyArray4<f64>>> {
+        let (k, i, j) = self.0.shape;
+        let n = self.0.steps.len();
+        let mut out = vec![0.0; n * k * i * j];
+        py.detach(|| self.0.read(0, &mut out));
+        out.into_pyarray(py).reshape([n, k, i, j])
+    }
+    /// Values at 0-based `nodes`, counted over all layers: `(nstep, len(nodes))`.
+    fn series<'py>(&self, py: Python<'py>, nodes: Vec<usize>) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        match py.detach(|| self.0.series(&nodes)) {
+            Some(values) => values.into_pyarray(py).reshape([self.0.steps.len(), nodes.len()]),
+            None => Err(PyIndexError::new_err("a node is outside the grid")),
+        }
+    }
+}
+
+/// Cell-by-cell flows, memory mapped.
+#[pyclass(frozen)]
+struct BudgetFile(binary::BudgetFile);
+
+#[pymethods]
+impl BudgetFile {
+    #[new]
+    fn new(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
+        Ok(BudgetFile(py.detach(|| binary::BudgetFile::open(&path))?))
+    }
+    /// One dict per record; `kstp` and `kper` are 0-based, as FloPy counts them.
+    #[getter]
+    fn records<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let out = PyList::empty(py);
+        for r in &self.0.records {
+            let d = PyDict::new(py);
+            d.set_item("kstp", r.kstp - 1)?;
+            d.set_item("kper", r.kper - 1)?;
+            d.set_item("totim", r.totim)?;
+            d.set_item("text", &r.text)?;
+            d.set_item("package", &r.package)?;
+            d.set_item("len", r.len)?;
+            out.append(d)?;
+        }
+        Ok(out)
+    }
+    /// Record `index`: a float64 array, or `(node, node2, q, aux...)` rows with 1-based nodes.
+    fn get<'py>(&self, py: Python<'py>, index: isize) -> PyResult<Bound<'py, PyAny>> {
+        let record = &self.0.records[step_index(index, self.0.records.len())?];
+        let np = py.import("numpy")?;
+        let dtype = match &record.layout {
+            BudgetLayout::Dense => np.call_method1("dtype", ("<f8",))?,
+            BudgetLayout::List(aux) => {
+                let mut fields = vec![("node", "<i4"), ("node2", "<i4"), ("q", "<f8")];
+                fields.extend(aux.iter().map(|name| (name.as_str(), "<f8")));
+                np.call_method1("dtype", (fields,))?
+            }
+        };
+        np.call_method1("frombuffer", (PyBytes::new(py, self.0.bytes(record)), dtype))
+    }
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_reals, m)?)?;
     m.add_function(wrap_pyfunction!(read_integers, m)?)?;
     m.add_function(wrap_pyfunction!(read_disv, m)?)?;
+    m.add_function(wrap_pyfunction!(read_grb, m)?)?;
+    m.add_class::<HeadFile>()?;
+    m.add_class::<BudgetFile>()?;
     Ok(())
 }

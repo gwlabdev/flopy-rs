@@ -2,6 +2,7 @@
 //!
 //! FloPy is the reference: `tests/` compares every result with it.
 
+pub mod binary;
 pub mod error;
 pub mod text;
 
