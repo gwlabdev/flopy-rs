@@ -1,8 +1,11 @@
-"""flopy-rs against FloPy on a DISV model: python benches/compare.py MODEL.disv
+"""flopy-rs against FloPy: python benches/compare.py [MODEL.disv]
+
+Without a model it writes a 900 x 900 DISV mesh of squares (810 000 cells).
 
 Best of three for flopy-rs, one run for FloPy. RAYON_NUM_THREADS sets the threads.
 """
 import sys
+import tempfile
 import time
 import warnings
 
@@ -25,7 +28,24 @@ def timed(label, run, times=1):
     return out
 
 
-vertices, centers, offsets, iverts = timed("flopyrs  read DISV geometry", lambda: flopyrs.read_disv(sys.argv[1]), 3)
+def square_mesh(n=900, side=25.0):
+    """The VERTICES and CELL2D blocks of an n x n mesh, written to a temporary file."""
+    path = tempfile.mkdtemp() + "/squares.disv"
+    with open(path, "w") as f:
+        f.write("BEGIN VERTICES\n")
+        f.writelines(f"{j * (n + 1) + i + 1} {i * side} {j * side}\n" for j in range(n + 1) for i in range(n + 1))
+        f.write("END VERTICES\nBEGIN CELL2D\n")
+        for j in range(n):
+            for i in range(n):
+                a = j * (n + 1) + i + 1
+                f.write(f"{j * n + i + 1} {(i + 0.5) * side} {(j + 0.5) * side} 4 {a} {a + 1} {a + n + 2} {a + n + 1}\n")
+        f.write("END CELL2D\n")
+    return path
+
+
+models = [a for a in sys.argv[1:] if not a.startswith("--")]
+model = models[0] if models else square_mesh()
+vertices, centers, offsets, iverts = timed("flopyrs  read DISV geometry", lambda: flopyrs.read_disv(model), 3)
 index = timed("flopyrs  index", lambda: flopyrs.GridIndex(vertices, offsets, iverts), 3)
 low, high = vertices.min(0), vertices.max(0)
 mid, tall = (low + high) / 2, high[1] - low[1]

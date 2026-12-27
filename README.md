@@ -8,18 +8,18 @@ It is a companion to FloPy, not a replacement, and is not affiliated with the Fl
 
 ## Speed
 
-One DISV model with 813,495 cells per layer, on an Apple M5 Pro with 18 cores, FloPy 3.10.0:
+A synthetic DISV mesh of 900 x 900 squares (810,000 cells), on an Apple M5 Pro with 18 cores, FloPy 3.10.0:
 
 | | FloPy | flopy-rs, 1 thread | flopy-rs, all cores |
 |---|---:|---:|---:|
-| Build the intersection index | 10.6 s | 0.21 s | 0.11 s |
-| Circle over 351,521 cells | 6.2 s | 0.025 s | 0.014 s |
-| 400-point star over 431,663 cells | 20.8 s | 0.090 s | 0.032 s |
-| Locate 100,000 points (batched) | 0.25 s | 0.21 s | 0.030 s |
+| Build the intersection index | 4.4 s | 0.10 s | 0.040 s |
+| Circle over 230,028 cells | 2.0 s | 0.008 s | 0.003 s |
+| 400-point star over 300,386 cells | 7.5 s | 0.037 s | 0.006 s |
+| Locate 100,000 points (batched) | 0.16 s | 0.11 s | 0.009 s |
 
-Opening a 661 MB budget file takes 5 ms instead of 7.2 s. Reading its arrays takes about the same time as FloPy, which already uses NumPy there.
+Run it with `python benches/compare.py`, or on your own model with `python benches/compare.py model.disv`.
 
-Try it on your own model: `python benches/compare.py model.disv`
+Budget files open without reading their arrays, which is much faster than FloPy on large ones. Reading the arrays takes about the same time: FloPy already uses NumPy there.
 
 ## Install
 
