@@ -6,6 +6,10 @@ It is a companion to FloPy, not a replacement, and is not affiliated with the Fl
 
 **Status: 0.1, early.** The API can change.
 
+![A Koch snowflake over ten million warped cells](docs/snowflake.png)
+
+Ten million cells against a 49,152-vertex polygon: 0.5 s to index the mesh, 0.05 s to find the 4.2 million cells it covers and the area of each. Try it: [`examples/snowflake.py`](examples/snowflake.py).
+
 ## Speed
 
 A synthetic DISV mesh of 900 x 900 squares (810,000 cells), on an Apple M5 Pro with 18 cores, FloPy 3.10.0:
@@ -17,17 +21,21 @@ A synthetic DISV mesh of 900 x 900 squares (810,000 cells), on an Apple M5 Pro w
 | 400-point star over 300,386 cells | 7.5 s | 0.037 s | 0.006 s |
 | Locate 100,000 points (batched) | 0.16 s | 0.11 s | 0.009 s |
 
-Run it with `python benches/compare.py`, or on your own model with `python benches/compare.py model.disv`.
+On the snowflake example with a million cells (`--side 1000 --depth 4 --flopy`), indexing and intersecting take 0.055 s against FloPy's 11.6 s, with the same 404,486 cells.
+
+Run the table with `python benches/compare.py`, or on your own model with `python benches/compare.py model.disv`.
 
 Budget files open without reading their arrays, which is much faster than FloPy on large ones. Reading the arrays takes about the same time: FloPy already uses NumPy there.
 
 ## Install
 
-Not on PyPI yet. With [Rust](https://rustup.rs) installed:
+Not on PyPI yet. Compiled packages for Windows, macOS and Linux are on the [releases page](https://github.com/gwlabdev/flopy-rs/releases), so you do not need Rust:
 
 ```bash
-pip install git+https://github.com/gwlabdev/flopy-rs
+pip install flopy-rs --find-links https://github.com/gwlabdev/flopy-rs/releases/expanded_assets/v0.1.0
 ```
+
+Python 3.10 or newer. To build from source instead, install [Rust](https://rustup.rs) and run `pip install git+https://github.com/gwlabdev/flopy-rs`.
 
 `intersect_polygon` takes [shapely](https://shapely.readthedocs.io) polygons; the rest only needs NumPy.
 
