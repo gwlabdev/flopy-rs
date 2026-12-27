@@ -64,9 +64,7 @@ fn product(sizes: &[usize]) -> Result<usize> {
 }
 
 fn doubles(bytes: &[u8]) -> impl Iterator<Item = f64> + '_ {
-    bytes
-        .chunks_exact(8)
-        .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+    bytes.as_chunks().0.iter().map(|b| f64::from_le_bytes(*b))
 }
 
 /// One variable of a `.grb` file, in file order.
@@ -138,8 +136,10 @@ pub fn read_grb(path: &Path) -> Result<(String, Vec<GrbVariable>)> {
             "INTEGER" => {
                 let raw = c.take(product(&[n, 4])?)?;
                 GrbValue::Integers(
-                    raw.chunks_exact(4)
-                        .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+                    raw.as_chunks()
+                        .0
+                        .iter()
+                        .map(|b| i32::from_le_bytes(*b))
                         .collect(),
                 )
             }
